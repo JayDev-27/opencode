@@ -476,6 +476,8 @@
   "rune.settings.experimental.row.snoozeTabs.title": "Snooze tabs",
   "rune.settings.experimental.row.findPreviews.description": "Hover over the match count in Find to preview results before jumping.",
   "rune.settings.experimental.row.findPreviews.title": "Find previews",
+  "rune.settings.experimental.row.lazyHistory.description": "Fetch long reasoning and shell output when you expand them. Always load full details when either opens by default.",
+  "rune.settings.experimental.row.lazyHistory.title": "Load details on demand",
   "rune.settings.experimental.row.sources.description": "Show the pages a reply searched or read.",
   "rune.settings.experimental.row.sources.title": "Sources",
   "rune.settings.experimental.row.smoothTimeline.description": "Ease pending and queued messages into place as they arrive.",

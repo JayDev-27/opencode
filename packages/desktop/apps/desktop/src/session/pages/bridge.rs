@@ -26,14 +26,14 @@ pub enum ReadOf {
     /// The messages before this cursor.
     Before(String),
     /// One message, read again.
-    One,
+    One(String),
 }
 
 impl ReadOf {
     pub(super) fn of(cursor: Option<&str>, one: bool) -> Self {
         match cursor {
             None => Self::Newest,
-            Some(_) if one => Self::One,
+            Some(id) if one => Self::One(id.to_owned()),
             Some(cursor) => Self::Before(cursor.to_owned()),
         }
     }
@@ -114,7 +114,7 @@ impl App {
     pub(super) fn merge_page(&mut self, page: &Page, owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
         let id = page.key.id.clone();
         match &page.read_of {
-            ReadOf::One => {
+            ReadOf::One(_) => {
                 let messages = owned.map_or_else(|| page.messages.clone(), OwnedMessages::into_vec);
                 self.transcript_edits.edit(&mut self.transcripts, &id, |t| {
                     let from = t.merge_from(messages);
@@ -333,6 +333,79 @@ impl App {
         }
         self.reload_session(id);
         changed
+    }
+
+    // Restored disclosures and cold chunks have no press to trigger their read.
+    // Consecutive thoughts share the first thought's disclosure across messages.
+    pub(super) fn hydrate_open(&self, key: &Key, messages: &[Message]) {
+        use session_view::{detail::Category, disclosure::is_open, turns::with_key};
+        let Some(pool) = &self.pages.pool else { return };
+        if !messages.iter().any(|m| matches!(m, Message::Assistant(a) if a.deferred())) { return }
+        let detail = self.settings.timeline_detail;
+        let mut run_open = false;
+        for message in messages {
+            let Message::Assistant(a) = message else {
+                if !matches!(message, Message::Notice(_)) { run_open = false; }
+                continue;
+            };
+            let mut thought = 0;
+            let mut open = !self.lazy_history_enabled();
+            for part in &a.parts {
+                if matches!(part, Part::Reasoning { .. }) {
+                    run_open = run_open
+                        || with_key(format_args!("r-{}-{thought}", a.id), |k| is_open(self, k, detail.expanded(Category::Thinking)))
+                        || with_key(format_args!("th-{}-{thought}", a.id), |k| is_open(self, k, false));
+                    thought += 1;
+                    open |= run_open;
+                    continue;
+                }
+                // Hidden activity and blank text may sit inside one Thought row.
+                if matches!(part, Part::Text { text } if !text.is_blank()) { run_open = false; }
+                if let Part::Tool(c) = part && a.deferred() {
+                    let shell = matches!(c.name.as_str(), "shell" | "bash") && detail.expanded(Category::Shell);
+                    open |= with_key(format_args!("tool:{}", c.id), |k| is_open(self, k, shell))
+                        || with_key(format_args!("tool:{}/output", c.id), |k| is_open(self, k, false));
+                }
+            }
+            if !open || !a.deferred() { continue; }
+            // merge_from keeps an already hydrated copy on refresh.
+            if let Some(t) = self.transcripts.get(&key.id)
+                && let Some(Message::Assistant(old)) = t.hot_index_of(&a.id).and_then(|i| t.messages.get(i))
+                && !old.deferred() && old.completed.is_some() && old.completed == a.completed
+            { continue; }
+            let mut job = Job::one(key.clone(), a.id.clone());
+            job.lane = super::Lane::Resident;
+            pool.enqueue(job);
+        }
+    }
+
+    pub(super) fn hydrate_loaded(&self, id: &str, count: usize) {
+        if let Some(t) = self.transcripts.get(id) {
+            self.hydrate_open(&self.page_key(id), &t.messages[..count.min(t.messages.len())]);
+        }
+    }
+
+    /// Only hot messages have interactive rows: cold chunks thaw before layout.
+    /// Keep reads in the page pool so server switches and epochs apply.
+    pub(crate) fn load_disclosure(&self, session: &str, key: &str) {
+        if !self.settings.lazy_history { return; }
+        let (Some(pool), Some(t)) = (&self.pages.pool, self.transcripts.get(session)) else { return };
+        let msg = key.strip_prefix("r-").or_else(|| key.strip_prefix("th-"))
+            .and_then(|k| k.rsplit_once('-')).map(|(id, _)| id);
+        let owner = if let Some(id) = msg {
+            t.hot_index_of(id).and_then(|i| t.messages.get(i))
+        } else if let Some(tool) = key.strip_prefix("tool:") {
+            t.messages.iter().rev().find(|m| matches!(m, Message::Assistant(a) if a.deferred()
+                && a.parts.iter().any(|p| matches!(p, Part::Tool(c)
+                    if tool.strip_prefix(c.id.as_ref()).is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))))))
+        } else {
+            return;
+        };
+        if let Some(Message::Assistant(a)) = owner && a.deferred() {
+            let mut job = Job::one(self.page_key(session), a.id.clone());
+            job.lane = super::Lane::Foreground;
+            pool.enqueue(job);
+        }
     }
 
     /// The loaded messages before `first_id` that were still running: events that changed them may

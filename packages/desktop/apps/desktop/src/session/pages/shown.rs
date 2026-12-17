@@ -582,7 +582,7 @@ impl crate::App {
                 }
                 self.step_history(&id, super::machines::HistoryEvent::Discarded { sent: &cursor, now: rune::time::Instant::now() }, tx)
             }
-            super::bridge::ReadOf::One => false,
+            super::bridge::ReadOf::One(_) => false,
         }
     }
 }
