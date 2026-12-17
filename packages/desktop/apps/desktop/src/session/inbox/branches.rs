@@ -726,7 +726,7 @@ impl Branches {
             let landed = Arc::clone(&self.landed);
             let wake = waker.cloned();
             let (srv_spawn, dir_spawn) = (owner_key.clone(), dir.clone());
-            let spawned = rune::task::spawn_background("inbox-branch", move || {
+            let spawned = opencode_kit::async_task::spawn_async_background("inbox-branch", async move {
                 let result = if coordinated && local {
                     Ok(read_local_git_head(Path::new(&dir_spawn)))
                 } else {
@@ -741,6 +741,7 @@ impl Branches {
                             opencode_kit::project::VCS_TIMEOUT,
                             opencode_kit::project::parse_vcs_bytes,
                         )
+                        .await
                         .map_err(|_| ())
                         .map(|(branch, detached)| match GitHead::from_vcs(branch, detached) {
                             // A cold server can answer before the VCS plugin registers. Use the
